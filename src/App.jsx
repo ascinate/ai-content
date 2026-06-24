@@ -11,16 +11,28 @@ import {
   Layers, 
   AlertCircle,
   Eye,
-  Loader2
+  Loader2,
+  Cpu
 } from 'lucide-react';
 
 function App() {
-  const [apiKey, setApiKey] = useState(() => localStorage.getItem('openai_api_key') || '');
-  const [model, setModel] = useState(() => localStorage.getItem('openai_model') || 'gpt-4o-mini');
+  const [provider, setProvider] = useState(() => localStorage.getItem('api_provider') || 'openai');
+  
+  const [openAiKey, setOpenAiKey] = useState(() => localStorage.getItem('openai_api_key') || '');
+  const [openAiModel, setOpenAiModel] = useState(() => localStorage.getItem('openai_model') || 'gpt-4o-mini');
+  
+  const [geminiKey, setGeminiKey] = useState(() => localStorage.getItem('gemini_api_key') || '');
+  const [geminiModel, setGeminiModel] = useState(() => localStorage.getItem('gemini_model') || 'gemini-1.5-flash');
+
   const [prompt, setPrompt] = useState('Create a Laravel CRUD for Products');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
-  const [showSettings, setShowSettings] = useState(!localStorage.getItem('openai_api_key'));
+  const [showSettings, setShowSettings] = useState(() => {
+    const key = localStorage.getItem('api_provider') === 'gemini' 
+      ? localStorage.getItem('gemini_api_key') 
+      : localStorage.getItem('openai_api_key');
+    return !key;
+  });
   
   // Generated code state
   const [generatedCode, setGeneratedCode] = useState(() => {
@@ -32,12 +44,26 @@ function App() {
   const [copiedTab, setCopiedTab] = useState(null);
 
   useEffect(() => {
-    localStorage.setItem('openai_model', model);
-  }, [model]);
+    localStorage.setItem('api_provider', provider);
+  }, [provider]);
 
-  const handleSaveSettings = (key) => {
-    localStorage.setItem('openai_api_key', key);
-    setApiKey(key);
+  useEffect(() => {
+    localStorage.setItem('openai_model', openAiModel);
+  }, [openAiModel]);
+
+  useEffect(() => {
+    localStorage.setItem('gemini_model', geminiModel);
+  }, [geminiModel]);
+
+  const handleSaveSettings = (settings) => {
+    localStorage.setItem('api_provider', settings.provider);
+    localStorage.setItem('openai_api_key', settings.openAiKey);
+    localStorage.setItem('gemini_api_key', settings.geminiKey);
+    
+    setProvider(settings.provider);
+    setOpenAiKey(settings.openAiKey);
+    setGeminiKey(settings.geminiKey);
+    
     setShowSettings(false);
   };
 
@@ -51,30 +77,19 @@ function App() {
     }
   };
 
-  const handleGenerate = async (e) => {
-    e.preventDefault();
-    if (!apiKey) {
-      setError('Please set your OpenAI API key in Settings.');
-      setShowSettings(true);
-      return;
-    }
-    
-    setIsLoading(true);
-    setError('');
-
-    try {
-      const response = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model: model,
-          messages: [
-            {
-              role: 'system',
-              content: `You are an expert Laravel developer. Generate the Controller, Model, Migration, and Blade view code for the user's CRUD request.
+  const generateWithOpenAI = async () => {
+    const response = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${openAiKey}`
+      },
+      body: JSON.stringify({
+        model: openAiModel,
+        messages: [
+          {
+            role: 'system',
+            content: `You are an expert Laravel developer. Generate the Controller, Model, Migration, and Blade view code for the user's CRUD request.
 Return ONLY a valid JSON object matching the following structure. Do not wrap the response in markdown code blocks like \`\`\`json ... \`\`\`.
 
 {
@@ -83,23 +98,94 @@ Return ONLY a valid JSON object matching the following structure. Do not wrap th
   "migration": "// PHP Migration Code here",
   "blade": "<!-- Blade HTML Code here -->"
 }`
-            },
+          },
+          {
+            role: 'user',
+            content: prompt
+          }
+        ],
+        temperature: 0.2
+      })
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json();
+      throw new Error(errorData.error?.message || `OpenAI API error: ${response.status}`);
+    }
+
+    const data = await response.json();
+    return data.choices[0].message.content.trim();
+  };
+
+  const generateWithGemini = async () => {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${geminiKey}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          contents: [
             {
               role: 'user',
-              content: prompt
+              parts: [
+                {
+                  text: `You are an expert Laravel developer. Generate the Controller, Model, Migration, and Blade view code for the user's CRUD request: "${prompt}".
+                  
+Return ONLY a valid JSON object matching the following structure.
+
+{
+  "controller": "// PHP Controller Code here",
+  "model": "// PHP Model Code here",
+  "migration": "// PHP Migration Code here",
+  "blade": "<!-- Blade HTML Code here -->"
+}`
+                }
+              ]
             }
           ],
-          temperature: 0.2
+          generationConfig: {
+            responseMimeType: "application/json"
+          }
         })
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error?.message || `API error: ${response.status}`);
       }
+    );
 
-      const data = await response.json();
-      let content = data.choices[0].message.content.trim();
+    if (!response.ok) {
+      const errorData = await response.json();
+      throw new Error(errorData[0]?.error?.message || errorData.error?.message || `Gemini API error: ${response.status}`);
+    }
+
+    const data = await response.json();
+    return data.candidates[0].content.parts[0].text.trim();
+  };
+
+  const handleGenerate = async (e) => {
+    e.preventDefault();
+    
+    if (provider === 'openai' && !openAiKey) {
+      setError('Please set your OpenAI API key in Settings.');
+      setShowSettings(true);
+      return;
+    }
+    
+    if (provider === 'gemini' && !geminiKey) {
+      setError('Please set your Gemini API key in Settings.');
+      setShowSettings(true);
+      return;
+    }
+    
+    setIsLoading(true);
+    setError('');
+
+    try {
+      let content = '';
+      if (provider === 'openai') {
+        content = await generateWithOpenAI();
+      } else {
+        content = await generateWithGemini();
+      }
       
       // Clean up markdown wrapper if model returns it anyway
       if (content.startsWith('```json')) {
@@ -148,14 +234,29 @@ Return ONLY a valid JSON object matching the following structure. Do not wrap th
             <h1 style={{ fontSize: '1.25rem', fontWeight: 800, background: 'linear-gradient(to right, #ffffff, #94a3b8)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>
               Laravel AI CRUD Generator
             </h1>
-            <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 600 }}>v1.0.0</span>
+            <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 600 }}>v1.1.0</span>
           </div>
         </div>
         
-        <button className="btn-secondary" onClick={() => setShowSettings(true)}>
-          <Settings size={18} />
-          Settings
-        </button>
+        <div style={{ display: 'flex', gap: '12px' }}>
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            background: 'rgba(255, 255, 255, 0.03)',
+            padding: '6px 14px',
+            borderRadius: '10px',
+            border: '1px solid rgba(255,255,255,0.06)',
+            fontSize: '0.85rem'
+          }}>
+            <Cpu size={14} style={{ color: 'var(--accent)' }} />
+            <span>Active: <strong style={{ textTransform: 'uppercase', color: 'var(--primary)' }}>{provider}</strong></span>
+          </div>
+          <button className="btn-secondary" onClick={() => setShowSettings(true)}>
+            <Settings size={18} />
+            Settings
+          </button>
+        </div>
       </header>
 
       {/* Main Workspace */}
@@ -339,53 +440,111 @@ Return ONLY a valid JSON object matching the following structure. Do not wrap th
           zIndex: 100,
           padding: '20px'
         }}>
-          <div className="glass-panel" style={{ maxWidth: '480px', width: '100%', padding: '32px', position: 'relative' }}>
+          <div className="glass-panel" style={{ maxWidth: '520px', width: '100%', padding: '32px', position: 'relative' }}>
             <h2 style={{ fontSize: '1.25rem', fontWeight: 800, marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <Settings size={20} style={{ color: 'var(--primary)' }} />
-              OpenAI Integration
+              API Provider Settings
             </h2>
             <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '24px' }}>
-              Enter your API credentials. Your key is stored locally in your browser.
+              Choose your preferred AI provider. Keys are saved securely in your local browser storage.
             </p>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+              {/* Provider Selection */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-secondary)' }}>OpenAI API Key</label>
-                <input 
-                  type="password" 
-                  className="glass-input"
-                  defaultValue={apiKey}
-                  placeholder="sk-..."
-                  id="settings-api-key"
-                />
+                <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-secondary)' }}>AI Service Provider</label>
+                <div style={{ display: 'flex', gap: '12px' }}>
+                  <button 
+                    type="button"
+                    className={`btn-secondary ${provider === 'openai' ? 'active' : ''}`}
+                    onClick={() => setProvider('openai')}
+                    style={{ flex: 1, justifyContent: 'center', borderColor: provider === 'openai' ? 'var(--primary)' : 'rgba(255,255,255,0.1)' }}
+                  >
+                    OpenAI
+                  </button>
+                  <button 
+                    type="button"
+                    className={`btn-secondary ${provider === 'gemini' ? 'active' : ''}`}
+                    onClick={() => setProvider('gemini')}
+                    style={{ flex: 1, justifyContent: 'center', borderColor: provider === 'gemini' ? 'var(--primary)' : 'rgba(255,255,255,0.1)' }}
+                  >
+                    Google Gemini
+                  </button>
+                </div>
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-secondary)' }}>OpenAI Model</label>
-                <select 
-                  className="glass-input" 
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  style={{ appearance: 'none', background: 'rgba(15, 23, 42, 0.6) url(\'data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22292.4%22%20height%3D%22292.4%22%3E%3Cpath%20fill%3D%22%2394a3b8%22%20d%3D%22M287%2069.4a17.6%2017.6%200%200%200-13-5.4H18.4c-5%200-9.3%201.8-12.9%205.4A17.6%2017.6%200%200%200%200%2082.2c0%205%201.8%209.3%205.4%2012.9l128%20127.9c3.6%203.6%207.8%205.4%2012.8%205.4s9.2-1.8%2012.8-5.4L287%2095c3.5-3.5%205.4-7.8%205.4-12.8%200-5-1.9-9.2-5.5-12.8z%22%2F%3E%3C%2Fsvg%3E\') no-repeat right 16px center/10px' }}
-                >
-                  <option value="gpt-4o-mini">gpt-4o-mini (Recommended)</option>
-                  <option value="gpt-4o">gpt-4o</option>
-                  <option value="gpt-3.5-turbo">gpt-3.5-turbo</option>
-                </select>
-              </div>
+              {provider === 'openai' ? (
+                <>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-secondary)' }}>OpenAI API Key</label>
+                    <input 
+                      type="password" 
+                      className="glass-input"
+                      defaultValue={openAiKey}
+                      placeholder="sk-..."
+                      id="settings-openai-key"
+                    />
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-secondary)' }}>OpenAI Model</label>
+                    <select 
+                      className="glass-input" 
+                      value={openAiModel}
+                      onChange={(e) => setOpenAiModel(e.target.value)}
+                      style={{ appearance: 'none', background: 'rgba(15, 23, 42, 0.6) url(\'data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22292.4%22%20height%3D%22292.4%22%3E%3Cpath%20fill%3D%22%2394a3b8%22%20d%3D%22M287%2069.4a17.6%2017.6%200%200%200-13-5.4H18.4c-5%200-9.3%201.8-12.9%205.4A17.6%2017.6%200%200%200%200%2082.2c0%205%201.8%209.3%205.4%2012.9l128%20127.9c3.6%203.6%207.8%205.4%2012.8%205.4s9.2-1.8%2012.8-5.4L287%2095c3.5-3.5%205.4-7.8%205.4-12.8%200-5-1.9-9.2-5.5-12.8z%22%2F%3E%3C%2Fsvg%3E\') no-repeat right 16px center/10px' }}
+                    >
+                      <option value="gpt-4o-mini">gpt-4o-mini (Recommended)</option>
+                      <option value="gpt-4o">gpt-4o</option>
+                      <option value="gpt-3.5-turbo">gpt-3.5-turbo</option>
+                    </select>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Gemini API Key</label>
+                    <input 
+                      type="password" 
+                      className="glass-input"
+                      defaultValue={geminiKey}
+                      placeholder="AIzaSy..."
+                      id="settings-gemini-key"
+                    />
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Gemini Model</label>
+                    <select 
+                      className="glass-input" 
+                      value={geminiModel}
+                      onChange={(e) => setGeminiModel(e.target.value)}
+                      style={{ appearance: 'none', background: 'rgba(15, 23, 42, 0.6) url(\'data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22292.4%22%20height%3D%22292.4%22%3E%3Cpath%20fill%3D%22%2394a3b8%22%20d%3D%22M287%2069.4a17.6%2017.6%200%200%200-13-5.4H18.4c-5%200-9.3%201.8-12.9%205.4A17.6%2017.6%200%200%200%200%2082.2c0%205%201.8%209.3%205.4%2012.9l128%20127.9c3.6%203.6%207.8%205.4%2012.8%205.4s9.2-1.8%2012.8-5.4L287%2095c3.5-3.5%205.4-7.8%205.4-12.8%200-5-1.9-9.2-5.5-12.8z%22%2F%3E%3C%2Fsvg%3E\') no-repeat right 16px center/10px' }}
+                    >
+                      <option value="gemini-1.5-flash">gemini-1.5-flash (Recommended)</option>
+                      <option value="gemini-1.5-pro">gemini-1.5-pro</option>
+                      <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+                    </select>
+                  </div>
+                </>
+              )}
 
               <div style={{ display: 'flex', gap: '12px', marginTop: '12px' }}>
                 <button 
                   className="btn-primary" 
                   style={{ flex: 1, justifyContent: 'center' }}
                   onClick={() => {
-                    const keyVal = document.getElementById('settings-api-key').value;
-                    handleSaveSettings(keyVal);
+                    const settings = {
+                      provider,
+                      openAiKey: provider === 'openai' ? document.getElementById('settings-openai-key')?.value || openAiKey : openAiKey,
+                      geminiKey: provider === 'gemini' ? document.getElementById('settings-gemini-key')?.value || geminiKey : geminiKey
+                    };
+                    handleSaveSettings(settings);
                   }}
                 >
                   Save Configuration
                 </button>
-                {apiKey && (
+                {((provider === 'openai' && openAiKey) || (provider === 'gemini' && geminiKey)) && (
                   <button 
                     className="btn-secondary" 
                     onClick={() => setShowSettings(false)}
